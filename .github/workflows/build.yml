@@ -3,7 +3,8 @@ name: Build Windows app
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -26,13 +27,9 @@ jobs:
           path: |
             dist/*.exe
           if-no-files-found: error
-      - name: Publier la release (tags v*)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Joindre les .exe à la release
+        if: github.event_name == 'release'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.exe \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Microsoft Store Dev $GITHUB_REF_NAME" \
-            --notes-file RELEASE_NOTES.md
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/*.exe --repo "$GITHUB_REPOSITORY" --clobber
