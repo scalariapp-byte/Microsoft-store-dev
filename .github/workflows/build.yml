@@ -36,6 +36,8 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -45,9 +47,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.11.1
-      - name: Clé de signature stable (optionnelle, secrets ANDROID_*)
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      - name: Clé de signature absente (release refusée)
+        if: env.KEYSTORE_B64 == '' && github.event_name == 'release'
+        run: |
+          echo "::error::Secret ANDROID_KEYSTORE_BASE64 manquant : une release doit être signée avec la clé fixe."
+          exit 1
+      - name: Clé de signature stable (secrets ANDROID_*)
         if: env.KEYSTORE_B64 != ''
         run: |
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
@@ -62,6 +67,8 @@ jobs:
           VERSION=$(node -p "require('./package.json').version")
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/Microsoft-Store-Dev-$VERSION.apk"
+          echo "### Signature APK" >> "$GITHUB_STEP_SUMMARY"
+          keytool -printcert -jarfile "dist/Microsoft-Store-Dev-$VERSION.apk" | grep -E "Owner|SHA256" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: Microsoft-Store-Dev-Android

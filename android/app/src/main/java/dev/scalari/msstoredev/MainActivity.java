@@ -13,6 +13,13 @@ import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.webkit.WebResourceResponse;
+import android.webkit.ConsoleMessage;
+import android.app.AlertDialog;
+import android.widget.ScrollView;
+import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
+import java.util.Date;
+import java.util.Locale;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -59,6 +66,82 @@ public class MainActivity extends Activity {
     private ProgressBar progress;
     private TextView addressView;
     private SharedPreferences prefs;
+    private final ArrayDeque<String> journal = new ArrayDeque<>();
+
+    private void log(String line) {
+        String t = new SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(new Date());
+        if (journal.size() >= 300) journal.removeFirst();
+        journal.addLast(t + " " + line);
+    }
+
+    private void showJournal() {
+        StringBuilder sb = new StringBuilder();
+        for (String l : journal) sb.append(l).append('\n');
+        String text = sb.length() == 0 ? "(vide)" : sb.toString();
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(11);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(16), dp(8), dp(16), dp(8));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(tv);
+        new AlertDialog.Builder(this)
+                .setTitle("Journal")
+                .setView(sv)
+                .setPositiveButton("Copier", (d, w) -> {
+                    ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
+                            .setPrimaryClip(ClipData.newPlainText("Journal", text));
+                    Toast.makeText(this, "Journal copié", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Fermer", null)
+                .show();
+    }
+
+    /** Ouvre Partner Center dans un onglet personnalisé du navigateur (cookies du navigateur). */
+    private void openInBrowserTab() {
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(HOME_URL));
+        Bundle extras = new Bundle();
+        extras.putBinder("android.support.customtabs.extra.SESSION", null);
+        i.putExtras(extras);
+        i.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", Color.parseColor("#F3F3F3"));
+        i.putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1);
+        try {
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "Aucun navigateur installé", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private boolean browserMode() {
+        return prefs.getBoolean("browserTab", false);
+    }
+
+    private View buildBrowserModeScreen() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(32), dp(32), dp(32), dp(32));
+        box.setBackgroundColor(Color.WHITE);
+        TextView t = new TextView(this);
+        t.setText("Mode Chrome : Partner Center s'ouvre dans un onglet du navigateur, "
+                + "avec la connexion Microsoft enregistrée par le navigateur.");
+        t.setTextSize(15);
+        t.setTextColor(Color.DKGRAY);
+        t.setGravity(Gravity.CENTER);
+        box.addView(t);
+        Button open = new Button(this);
+        open.setText("Ouvrir Partner Center");
+        open.setOnClickListener(v -> openInBrowserTab());
+        box.addView(open);
+        Button back = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        back.setText("Revenir au mode intégré");
+        back.setOnClickListener(v -> {
+            prefs.edit().putBoolean("browserTab", false).apply();
+            recreate();
+        });
+        box.addView(back);
+        return box;
+    }
     private ValueCallback<Uri[]> fileCallback;
 
     static boolean isInternal(Uri uri) {
@@ -76,6 +159,14 @@ public class MainActivity extends Activity {
 
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         WebView.setWebContentsDebuggingEnabled(true);
+
+        if (browserMode()) {
+            View screen = buildBrowserModeScreen();
+            applySystemBarInsets(screen);
+            setContentView(screen);
+            if (savedInstanceState == null) openInBrowserTab();
+            return;
+        }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -181,6 +272,8 @@ public class MainActivity extends Activity {
         menu.getMenu().add(0, 4, 3, "Mode bureau").setCheckable(true)
                 .setChecked(prefs.getBoolean("desktop", false));
         menu.getMenu().add(0, 5, 4, "Se déconnecter (effacer le compte)");
+        menu.getMenu().add(0, 6, 5, "Journal (diagnostic)");
+        menu.getMenu().add(0, 7, 6, "Passer en mode Chrome");
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1: webView.loadUrl(HOME_URL); return true;
@@ -202,6 +295,11 @@ public class MainActivity extends Activity {
                         webView.clearCache(true);
                         webView.loadUrl(HOME_URL);
                     });
+                    return true;
+                case 6: showJournal(); return true;
+                case 7:
+                    prefs.edit().putBoolean("browserTab", true).apply();
+                    recreate();
                     return true;
             }
             return false;
@@ -261,7 +359,9 @@ public class MainActivity extends Activity {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
+            log((request.isRedirect() ? "REDIRECT " : "NAV ") + uri);
             if (isInternal(uri)) return false;
+            log("-> externe");
             openExternal(uri);
             return true;
         }
@@ -269,18 +369,21 @@ public class MainActivity extends Activity {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             progress.setVisibility(View.VISIBLE);
+            log("START " + url);
             if (url != null && !url.startsWith("data:")) addressView.setText(url.replaceFirst("^https://", ""));
         }
 
         @Override
         public void onPageFinished(WebView view, String url) {
             progress.setVisibility(View.GONE);
+            log("FIN " + url + " | cookies: " + (CookieManager.getInstance().getCookie(url) == null ? "aucun" : "oui"));
             if (url != null && !url.startsWith("data:")) addressView.setText(url.replaceFirst("^https://", ""));
             CookieManager.getInstance().flush();
         }
 
         @Override
         public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+            log("HTTP " + response.getStatusCode() + (request.isForMainFrame() ? " [page] " : " ") + request.getUrl());
             if (!request.isForMainFrame()) return;
             Toast.makeText(MainActivity.this, "Erreur HTTP " + response.getStatusCode() + " : "
                     + request.getUrl().getHost(), Toast.LENGTH_LONG).show();
@@ -288,6 +391,7 @@ public class MainActivity extends Activity {
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            log("ERREUR " + error.getErrorCode() + " " + error.getDescription() + " " + request.getUrl());
             if (!request.isForMainFrame()) return;
             String html = "<body style='font-family:sans-serif;padding:24px'>"
                     + "<h2>Impossible de charger la page</h2><p>" + error.getDescription()
@@ -298,6 +402,15 @@ public class MainActivity extends Activity {
 
     private class Chrome extends WebChromeClient {
         @Override
+        public boolean onConsoleMessage(ConsoleMessage m) {
+            if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR
+                    || m.messageLevel() == ConsoleMessage.MessageLevel.WARNING) {
+                log("JS " + m.messageLevel() + " " + m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
+            }
+            return true;
+        }
+
+        @Override
         public void onProgressChanged(WebView view, int newProgress) {
             progress.setProgress(newProgress);
         }
@@ -306,6 +419,7 @@ public class MainActivity extends Activity {
         // même stockage de cookies que la fenêtre principale.
         @Override
         public boolean onCreateWindow(WebView view, boolean isDialog, boolean userGesture, Message resultMsg) {
+            log("POPUP demandé");
             WebView child = new WebView(MainActivity.this);
             configure(child);
             CookieManager.getInstance().setAcceptThirdPartyCookies(child, true);
@@ -369,7 +483,7 @@ public class MainActivity extends Activity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (webView.canGoBack()) {
+        if (webView != null && webView.canGoBack()) {
             webView.goBack();
         } else {
             super.onBackPressed();
@@ -379,7 +493,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        webView.saveState(outState);
+        if (webView != null) webView.saveState(outState);
     }
 
     @Override
@@ -390,7 +504,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        webView.destroy();
+        if (webView != null) webView.destroy();
         super.onDestroy();
     }
 }
