@@ -3,6 +3,16 @@ package dev.scalari.msstoredev;
 import android.app.Activity;
 import android.app.Dialog;
 import android.app.DownloadManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.TextView;
+import android.webkit.WebResourceResponse;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -42,8 +52,13 @@ public class MainActivity extends Activity {
             "msauthimages.net", "office.com", "azure.com", "windows.net", "aka.ms",
     };
 
+    private static final String DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s Safari/537.36";
+
     private WebView webView;
     private ProgressBar progress;
+    private TextView addressView;
+    private SharedPreferences prefs;
     private ValueCallback<Uri[]> fileCallback;
 
     static boolean isInternal(Uri uri) {
@@ -59,15 +74,26 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        FrameLayout root = new FrameLayout(this);
+        prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        WebView.setWebContentsDebuggingEnabled(true);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.WHITE);
+        root.addView(buildToolbar(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+        FrameLayout content = new FrameLayout(this);
+        root.addView(content, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
         webView = new WebView(this);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
-        root.addView(webView, new FrameLayout.LayoutParams(
+        content.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(4));
-        root.addView(progress, pl);
+        content.addView(progress, pl);
         applySystemBarInsets(root);
         setContentView(root);
 
@@ -101,9 +127,91 @@ public class MainActivity extends Activity {
         s.setDisplayZoomControls(false);
         // Retire les marqueurs WebView ("; wv", "Version/4.0") : certains services
         // Microsoft refusent sinon le navigateur comme "non pris en charge".
-        s.setUserAgentString(s.getUserAgentString()
-                .replace("; wv)", ")")
-                .replaceAll("Version/\\d+(\\.\\d+)* ", ""));
+        s.setUserAgentString(null); // repart de l'UA par défaut
+        String ua = s.getUserAgentString();
+        if (prefs.getBoolean("desktop", false)) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/([\\d.]+)").matcher(ua);
+            s.setUserAgentString(String.format(DESKTOP_UA, m.find() ? m.group(1) : "130.0.0.0"));
+        } else {
+            s.setUserAgentString(ua.replace("; wv)", ")").replaceAll("Version/\\d+(\\.\\d+)* ", ""));
+        }
+    }
+
+    private View buildToolbar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(Color.parseColor("#F3F3F3"));
+        bar.setPadding(dp(12), 0, 0, 0);
+
+        addressView = new TextView(this);
+        addressView.setSingleLine(true);
+        addressView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        addressView.setTextSize(13);
+        addressView.setTextColor(Color.DKGRAY);
+        addressView.setText("Chargement…");
+        bar.addView(addressView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button reload = flatButton("\u27F3");
+        reload.setOnClickListener(v -> webView.reload());
+        bar.addView(reload, new LinearLayout.LayoutParams(dp(48), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        Button more = flatButton("\u22EE");
+        more.setOnClickListener(this::showMenu);
+        bar.addView(more, new LinearLayout.LayoutParams(dp(48), ViewGroup.LayoutParams.MATCH_PARENT));
+        return bar;
+    }
+
+    private Button flatButton(String label) {
+        Button b = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        b.setText(label);
+        b.setTextSize(20);
+        b.setTextColor(Color.DKGRAY);
+        b.setPadding(0, 0, 0, 0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        return b;
+    }
+
+    private void showMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(0, 1, 0, "Accueil Partner Center");
+        menu.getMenu().add(0, 2, 1, "Ouvrir dans le navigateur");
+        menu.getMenu().add(0, 3, 2, "Copier l'adresse");
+        menu.getMenu().add(0, 4, 3, "Mode bureau").setCheckable(true)
+                .setChecked(prefs.getBoolean("desktop", false));
+        menu.getMenu().add(0, 5, 4, "Se déconnecter (effacer le compte)");
+        menu.setOnMenuItemClickListener(item -> {
+            switch (item.getItemId()) {
+                case 1: webView.loadUrl(HOME_URL); return true;
+                case 2: openExternal(Uri.parse(currentUrl())); return true;
+                case 3:
+                    ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
+                            .setPrimaryClip(ClipData.newPlainText("URL", currentUrl()));
+                    Toast.makeText(this, "Adresse copiée", Toast.LENGTH_SHORT).show();
+                    return true;
+                case 4:
+                    prefs.edit().putBoolean("desktop", !prefs.getBoolean("desktop", false)).apply();
+                    configure(webView);
+                    webView.reload();
+                    return true;
+                case 5:
+                    CookieManager.getInstance().removeAllCookies(ok -> {
+                        CookieManager.getInstance().flush();
+                        android.webkit.WebStorage.getInstance().deleteAllData();
+                        webView.clearCache(true);
+                        webView.loadUrl(HOME_URL);
+                    });
+                    return true;
+            }
+            return false;
+        });
+        menu.show();
+    }
+
+    private String currentUrl() {
+        String u = webView.getUrl();
+        return (u == null || u.startsWith("data:")) ? HOME_URL : u;
     }
 
     private void applySystemBarInsets(View root) {
@@ -124,6 +232,7 @@ public class MainActivity extends Activity {
     }
 
     private void openExternal(Uri uri) {
+        Toast.makeText(this, "Ouvert hors de l'app : " + uri.getHost(), Toast.LENGTH_LONG).show();
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, uri));
         } catch (ActivityNotFoundException e) {
@@ -160,12 +269,21 @@ public class MainActivity extends Activity {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             progress.setVisibility(View.VISIBLE);
+            if (url != null && !url.startsWith("data:")) addressView.setText(url.replaceFirst("^https://", ""));
         }
 
         @Override
         public void onPageFinished(WebView view, String url) {
             progress.setVisibility(View.GONE);
+            if (url != null && !url.startsWith("data:")) addressView.setText(url.replaceFirst("^https://", ""));
             CookieManager.getInstance().flush();
+        }
+
+        @Override
+        public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+            if (!request.isForMainFrame()) return;
+            Toast.makeText(MainActivity.this, "Erreur HTTP " + response.getStatusCode() + " : "
+                    + request.getUrl().getHost(), Toast.LENGTH_LONG).show();
         }
 
         @Override
