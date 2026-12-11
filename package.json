@@ -1,7 +1,7 @@
 {
   "name": "microsoft-store-dev",
   "productName": "Microsoft Store Dev",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Application de bureau pour le tableau de bord développeur Microsoft Store (Partner Center), avec session Microsoft persistante.",
   "main": "src/main.js",
   "scripts": {
